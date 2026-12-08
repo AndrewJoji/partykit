@@ -1888,49 +1888,26 @@ describe("Close handshake (#389)", () => {
       expect([1000, 4000]).toContain(event.code);
     });
 
-    it("skips reciprocation when the peer didn't send a real Close frame (reserved codes)", async () => {
-      // Regression for the followup to #393: when the runtime calls
-      // `webSocketClose` with a reserved synthetic code (1005 / 1006
-      // / 1015), the peer didn't actually send a Close frame — these
-      // codes can only be SYNTHESIZED locally. Calling `ws.close(...)`
-      // to "reciprocate" anyway succeeds synchronously but schedules
-      // an outbound write whose target may already be gone (notably
-      // when the WebSocket pair is tunneled across Durable Object
-      // RPC boundaries). The runtime later rejects that write with
-      // `Network connection lost`, which escapes `closeQuietly`'s
-      // synchronous try/catch and surfaces as an unhandled rejection.
+    it("answers a Close frame without a status code (1005) (issue #429)", async () => {
+      // `ws.close()` with no arguments sends a real Close frame with an
+      // empty body, which the server sees as the reserved code 1005
+      // (NoStatusReceived). Unlike 1006/1015, the peer is still there
+      // and waits in CLOSING for the server's Close frame. 1005 can't
+      // be echoed back, so the framework must reply with a code-less
+      // Close frame — which the client in turn reports as 1005.
       //
-      // The fix is to recognize the reserved-code shape and skip the
-      // reciprocation entirely. There is nothing to acknowledge.
-      //
-      // What we verify here:
-      //   1. `onClose` IS still invoked with the reserved code, so
-      //      user-side cleanup runs as expected.
-      //   2. The test file completes without any unhandled rejection.
-      //      Without the fix, an integration scenario that puts the
-      //      server-side socket on a different isolate from the
-      //      client (e.g. a Cloudflare Agents facet) would emit
-      //      `Network connection lost` here as a vitest "Errors 1"
-      //      entry alongside the otherwise-passing test.
-      //
-      // We cannot easily reproduce the cross-isolate transport
-      // failure inside this in-process test runner, but we CAN
-      // reliably synthesize a code-1005 arrival on the server by
-      // having the client send a Close frame with no code (`ws.close()`
-      // with no args). That exercises the same `closeQuietly`
-      // branch without depending on a particular runtime topology.
+      // Before the fix, `closeQuietly` skipped 1005 together with
+      // 1006/1015 and `waitForClose` timed out with readyState=2.
       const ws = await openAndHandshake(
         "http://example.com/parties/close-handshake-hibernating/reserved-room"
       );
       ws.close(); // no code → server receives webSocketClose with code=1005
 
-      // We don't await `waitForClose(ws)` — with reciprocation skipped
-      // the client may not see a clean close on older compat dates
-      // (the runtime's auto-reply flag isn't active until 2026-04-07).
-      // What matters is that the server's `onClose` ran with the
-      // reserved code and no unhandled rejection escaped.
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      const event = await waitForClose(ws);
+      expect(event.wasClean).toBe(true);
+      expect(event.code).toBe(1005);
 
+      // `onClose` still runs with the reserved code.
       const ctx = createExecutionContext();
       const probe = await worker.fetch(
         new Request(
@@ -2054,6 +2031,35 @@ describe("Close handshake (#389)", () => {
 
       expect(event.wasClean).toBe(true);
       expect([1000, 4000]).toContain(event.code);
+    });
+
+    it("answers a Close frame without a status code (1005) (issue #429)", async () => {
+      // Same contract as the hibernating case: a code-less Close frame
+      // from the client must get a code-less Close frame back, or the
+      // client stays in CLOSING.
+      const ws = await openAndHandshake(
+        "http://example.com/parties/close-handshake-in-memory/reserved-room"
+      );
+      ws.close(); // no code → server's close event has code=1005
+
+      const event = await waitForClose(ws);
+      expect(event.wasClean).toBe(true);
+      expect(event.code).toBe(1005);
+
+      const ctx = createExecutionContext();
+      const probe = await worker.fetch(
+        new Request(
+          "http://example.com/parties/close-handshake-in-memory/reserved-room"
+        ),
+        env,
+        ctx
+      );
+      const body = (await probe.json()) as {
+        lastClose: { code: number; wasClean: boolean } | null;
+      };
+
+      expect(body.lastClose).not.toBeNull();
+      expect(body.lastClose!.code).toBe(1005);
     });
   });
 

@@ -26,10 +26,9 @@ const NAME_STORAGE_KEY = "__ps_name";
 
 /**
  * Reserved WebSocket close codes the runtime synthesizes when there
- * was no real Close frame from the peer:
- *  - 1005 (NoStatusReceived) — peer's frame had no status code.
+ * was no Close frame from the peer at all:
  *  - 1006 (AbnormalClosure)  — peer dropped the underlying transport
- *                              without sending a Close frame at all.
+ *                              without sending a Close frame.
  *  - 1015 (TLSHandshake)     — TLS failure during connection setup.
  *
  * These cannot legally appear in an outgoing Close frame, and — more
@@ -39,9 +38,15 @@ const NAME_STORAGE_KEY = "__ps_name";
  * with "WebSocket peer disconnected" / "Network connection lost",
  * which escapes a synchronous try/catch and surfaces as an unhandled
  * promise rejection.
+ *
+ * 1005 (NoStatusReceived) is reserved too, but it is different: the
+ * peer DID send a Close frame, the frame just had no status code (what
+ * a client's `ws.close()` with no arguments sends). The transport is
+ * still open and the peer waits in CLOSING for our reply, so
+ * `closeQuietly` answers it with a code-less Close frame.
  */
-function isReservedCloseCode(code: number): boolean {
-  return code === 1005 || code === 1006 || code === 1015;
+function isNoCloseFrameCode(code: number): boolean {
+  return code === 1006 || code === 1015;
 }
 
 /**
@@ -50,9 +55,11 @@ function isReservedCloseCode(code: number): boolean {
  * Best-effort: swallows synchronous errors from invalid codes,
  * oversize reasons, or sockets that have already been closed by user
  * code. Skips the reciprocation entirely when the peer didn't
- * actually send a Close frame (reserved codes 1005/1006/1015) — in
- * those cases the underlying transport is already gone and writing
- * to it would fail asynchronously, which we can't catch here.
+ * actually send a Close frame (reserved codes 1006/1015) — in those
+ * cases the underlying transport is already gone and writing to it
+ * would fail asynchronously, which we can't catch here. A Close frame
+ * without a status code (1005) is answered with a Close frame without
+ * a status code, since 1005 itself can't be echoed back.
  *
  * Used by both the hibernating and non-hibernating close handlers to
  * ensure the close handshake always completes when there is one to
@@ -66,9 +73,16 @@ function closeQuietly(ws: WebSocket, code: number, reason: string): void {
   // can't be observed from here (it's not thrown synchronously and
   // ws.close() doesn't return a Promise to attach a `.catch` to), so
   // it would surface as an unhandled rejection.
-  if (isReservedCloseCode(code)) return;
+  if (isNoCloseFrameCode(code)) return;
   try {
-    ws.close(code, reason);
+    if (code === 1005) {
+      // The peer's Close frame had no status code. 1005 is reserved and
+      // can't be sent, so reply with a Close frame that has no status
+      // code either. Without this reply the client stays in CLOSING.
+      ws.close();
+    } else {
+      ws.close(code, reason);
+    }
   } catch {
     // Reasons we end up here:
     //   - the socket was already closed (user called `connection.close()`
