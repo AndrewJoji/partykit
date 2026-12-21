@@ -47,6 +47,6 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260426.1",
-    "ws": "^8.20.0"
+    "ws": "^8.23.0"
   }
 }
