@@ -40,7 +40,7 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "nanoid": "^5.1.9"
+    "nanoid": "^5.1.16"
   },
   "peerDependencies": {
     "@cloudflare/workers-types": "^4.20260424.1 || ^5.20260703.1"
