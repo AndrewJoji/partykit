@@ -36,7 +36,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260426.1",
-    "hono": "^4.13.16",
+    "hono": "^4.13.26",
     "partyserver": "^0.5.10"
   }
 }
